@@ -12,7 +12,7 @@
  * lookups that never spend balance.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-balance-panel',
+  id: '@cirmaster/dsh-balance-panel',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -652,7 +652,7 @@ window.__ModuleLoader__.load({
         t = ctx.locale.bind(NS)
         ctx.effect(() => ctx.locale.register(NS, STRINGS), 'dsh-balance-panel: dictionary')
         ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register(
-          { name: 'conversation.composer.dock', id: '@local/dsh-balance-panel', order: 20 },
+          { name: 'conversation.composer.dock', id: '@cirmaster/dsh-balance-panel', order: 20 },
           BalanceStrip,
         )), 'dsh-balance-panel: composer balance strip')
       },

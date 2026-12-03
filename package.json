@@ -1,7 +1,7 @@
 {
-  "name": "@local/dsh-balance-panel",
+  "name": "@cirmaster/dsh-balance-panel",
   "version": "1.0.0",
-  "private": true,
+  "description": "DSH plugin: a one-line strip under the composer showing this conversation's spend, the account balance behind the selected model, and peak/off-peak billing — priced per request and per conversation.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -14,9 +14,33 @@
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
+    "docs",
     "README.md",
+    "LICENSE",
     "icon.svg"
   ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "deepseek",
+    "balance",
+    "usage",
+    "cost",
+    "billing"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cirmaster/dsh-balance-panel.git"
+  },
+  "homepage": "https://github.com/Cirmaster/dsh-balance-panel#readme",
+  "bugs": {
+    "url": "https://github.com/Cirmaster/dsh-balance-panel/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

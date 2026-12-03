@@ -3,6 +3,20 @@
 在 DeepSeek Harness 对话工具条里一行小字实时显示 **本会话消费 / 账户余额 / 峰谷计价时段** 的插件，点击弹出消费明细。
 A plugin that shows **this conversation's spend, your account balance, and the current pricing period** as one muted line in the DeepSeek Harness composer toolbar, with a click-open detail dialog.
 
+## 安装 / Install
+
+```bash
+# npm
+npx -p @deepseek-ai/dsh dsh plugin --profile web add @cirmaster/dsh-balance-panel
+
+# 或直接从 GitHub
+npx -p @deepseek-ai/dsh dsh plugin --profile web add github:Cirmaster/dsh-balance-panel
+```
+
+更新插件后需**完全重启 DeepSeek Harness**（退出进程再打开）——消费统计投影注册在 Host 端，刷新页面不够。
+
+At a glance: composer-toolbar strip with per-conversation spend, the balance of the account behind the selected model, and the peak/off-peak tag — free account lookups only, no tokens spent.
+
 ## 功能 / Features
 
 - **对话内常驻一行**：打开任意会话，输入框下方自动显示「会话 ¥0.42 · 余额 ¥2.77 · 空」，与工具条风格融为一体，零点击、每 60 秒自动刷新。
@@ -51,7 +65,7 @@ For **other models** (non-DeepSeek, e.g. MiMo): they are not in the built-in tab
 ```yaml
 # profile 的 cordis.patch.yml（示例：MiMo 实时推理档价目）
 - id: dsh-balance-panel
-  name: "@local/dsh-balance-panel"
+  name: "@cirmaster/dsh-balance-panel"
   config:
     rates:
       - match: mimo-v2.6-pro-ultraspeed   # 更具体的规则放前面（首条命中生效）
