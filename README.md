@@ -36,6 +36,8 @@ At a glance: composer-toolbar strip with per-conversation spend, the balance of 
 
 **查询余额不扣钱，也不会加速余额消耗。** 余额只在调用大模型产生 token 时扣减；本插件只调用免费的账户查询接口 `GET /user/balance`，不调用任何模型、不产生 token。
 
+**显示向上取整 / amounts round up.** 条上与明细里的消费金额一律进位显示（≥ ¥0.01 进到分，< ¥0.01 进到 0.0001 元），所以显示值不会低于记账值；余额数字仍按标准四舍五入（不虚增可用余额）。记账本身精确到 0.000001 元后累加，进位只发生在显示层。Spent amounts round up for display (to a fen at ¥0.01 and above, to ¥0.0001 below), so a shown figure never understates the ledger; balances still round normally. Pricing is accumulated at 0.000001 CNY precision — only the rendering rounds up.
+
 **Balance queries are free.** Balance is spent only on model usage (tokens). This plugin only calls the free account endpoint `GET /user/balance` — no model requests, no tokens.
 
 ## 峰谷计价 / Peak & off-peak pricing

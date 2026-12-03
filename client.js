@@ -316,11 +316,23 @@ window.__ModuleLoader__.load({
       return (currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : '') + raw
     }
 
-    /** CNY money text: extra decimals below one fen keep small spends visible. */
+    /**
+     * Round one amount up to `digits` decimals. Displayed costs are a ceiling,
+     * so the strip never claims less was spent than the ledger recorded. The
+     * epsilon absorbs binary float noise (0.07 * 100 === 7.000000000000001)
+     * that would otherwise push an exact value up a whole unit.
+     */
+    function ceilTo(n, digits) {
+      const factor = 10 ** digits
+      return Math.ceil(n * factor - 1e-9) / factor
+    }
+
+    /** CNY money text, rounded up: extra decimals below one fen keep small spends visible. */
     function formatCost(value) {
       const n = Number(value)
       if (!Number.isFinite(n)) return '—'
-      return `¥${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`
+      if (n <= 0) return '¥0.0000'
+      return `¥${(n < 0.01 ? ceilTo(n, 4) : ceilTo(n, 2)).toFixed(n < 0.01 ? 4 : 2)}`
     }
 
     /** Grouped token/credit count. */

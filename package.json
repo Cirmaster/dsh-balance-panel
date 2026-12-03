@@ -1,6 +1,6 @@
 {
   "name": "@cirmaster/dsh-balance-panel",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "DSH plugin: a one-line strip under the composer showing this conversation's spend, the account balance behind the selected model, and peak/off-peak billing — priced per request and per conversation.",
   "type": "module",
   "exports": {
