@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
       en: {
         'strip.session': 'Session',
         'strip.balance': 'Balance',
-        'strip.plan': 'plan left',
+        'strip.plan': 'plan',
         'strip.tooltip': 'Click for details.',
         'strip.loading': 'Loading…',
         'popup.title': 'This conversation',
@@ -66,7 +66,7 @@ window.__ModuleLoader__.load({
         'pricing.peak': 'Peak hours',
         'pricing.offpeak': 'Off-peak (half price)',
         'pricing.peak.tag': 'peak',
-        'pricing.offpeak.tag': 'off-peak',
+        'pricing.offpeak.tag': 'off',
         'balance.topped': 'top-up',
         'balance.granted': 'granted',
         'state.loading': 'Loading balance…',
@@ -90,9 +90,9 @@ window.__ModuleLoader__.load({
         'state.unsupported.hint': 'This model’s provider has no balance-query endpoint, so its balance cannot be shown.',
       },
       zh: {
-        'strip.session': '本会话',
+        'strip.session': '会话',
         'strip.balance': '余额',
-        'strip.plan': '套餐余量',
+        'strip.plan': '套餐',
         'strip.tooltip': '点击查看明细。',
         'strip.loading': '加载中…',
         'popup.title': '本会话消费',
@@ -117,8 +117,8 @@ window.__ModuleLoader__.load({
         'popup.costFailed': '消费投影注册失败：',
         'pricing.peak': '高峰时段',
         'pricing.offpeak': '空闲时段（半价）',
-        'pricing.peak.tag': '高峰',
-        'pricing.offpeak.tag': '空闲',
+        'pricing.peak.tag': '峰',
+        'pricing.offpeak.tag': '空',
         'balance.topped': '充值',
         'balance.granted': '赠送',
         'state.loading': '正在加载余额…',
@@ -148,7 +148,6 @@ window.__ModuleLoader__.load({
 
     /** Theme tokens with fallbacks so a renamed token degrades, never breaks. */
     const ERROR = 'var(--dsw-alias-state-error-primary, #d5453e)'
-    const TEXT_SIZE = 'var(--dsh-content-font-size, 14px)'
 
     /**
      * Component-local styles rendered as a React element, so unmounting
@@ -156,11 +155,21 @@ window.__ModuleLoader__.load({
      * dialog mirrors the shipped statistics dialog's skin token for token.
      */
     const CSS = [
-      '.dsh-balance-strip{display:flex;align-items:center;gap:6px;padding:3px 8px;',
-      'border:0;border-radius:8px;background:transparent;font:inherit;color:inherit;',
-      `font-size:calc(${TEXT_SIZE} - 2px);white-space:nowrap;cursor:pointer;opacity:.85}`,
-      '.dsh-balance-strip:hover{background:var(--dsw-alias-card-fill, rgba(127,127,127,.12));opacity:1}',
-      '.dsh-balance-strip:active{opacity:.7}',
+      // The strip copies the shipped statistics pill (ui-chat's
+      // StatsPills.module.css) declaration for declaration — same font size,
+      // line box, tertiary colour, radius, padding and hover fill — so it
+      // reads as one more toolbar reading instead of a louder neighbour.
+      '.dsh-balance-strip{box-sizing:border-box;max-width:100%;display:inline-flex;',
+      'align-items:center;gap:6px;padding:1px 8px;border:0;border-radius:999px;',
+      'background:0 0;color:var(--dsw-alias-label-tertiary, inherit);font:inherit;',
+      'font-size:calc(var(--dsh-content-font-size-secondary, 13px) - 1px);',
+      'font-variant-numeric:tabular-nums;',
+      'line-height:calc(20px + var(--dsh-content-font-delta-secondary, 0px));',
+      'white-space:nowrap;cursor:pointer;min-width:0}',
+      '.dsh-balance-strip svg{flex:none;width:14px;height:14px}',
+      '.dsh-balance-strip span{min-width:0;overflow:hidden;text-overflow:ellipsis}',
+      '.dsh-balance-strip:hover,.dsh-balance-strip[aria-expanded=true]{',
+      'background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
       '.dsh-balance-strip:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, #4176e6);outline-offset:1px}',
       '.dsh-balance-popup{box-sizing:border-box;position:fixed;z-index:1100;',
       'width:max-content;min-width:min(300px, calc(100vw - 24px));max-width:min(440px, calc(100vw - 24px));',
@@ -169,12 +178,14 @@ window.__ModuleLoader__.load({
       'backdrop-filter:var(--dsw-menu-backdrop-filter, none);',
       'box-shadow:var(--dsw-elevation-prominent, 0 8px 28px rgba(0,0,0,.32));',
       'font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary, inherit);cursor:default}',
-      '.dsh-balance-popup .title{display:flex;justify-content:space-between;gap:16px;margin-bottom:8px;',
+      '.dsh-balance-popup .title{display:flex;justify-content:space-between;gap:16px;margin-bottom:0;',
       'color:var(--dsw-alias-label-primary, inherit);font-weight:500}',
       '.dsh-balance-popup .tlabel{align-items:center;gap:6px;min-width:0;display:inline-flex}',
       '.dsh-balance-popup .tlabel svg{flex:none;width:14px;height:14px}',
       '.dsh-balance-popup .v{font-variant-numeric:tabular-nums}',
-      '.dsh-balance-popup .rule{margin-bottom:10px;border-top:0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))}',
+      // The hairline needs the same breathing room above as below: with a
+      // bottom-only margin it sat right on the last row's baseline.
+      '.dsh-balance-popup .rule{margin:10px 0;border-top:0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))}',
       '.dsh-balance-popup .rows{display:grid;grid-template-columns:minmax(76px, auto) minmax(0, 1fr);gap:6px 16px}',
       '.dsh-balance-popup .rows + .rows{margin-top:10px}',
       '.dsh-balance-popup .rows .v{justify-self:end;text-align:right}',
@@ -243,16 +254,23 @@ window.__ModuleLoader__.load({
       return position
     }
 
-    /** The muted outline coin, drawn in currentColor like its toolbar neighbours. */
+    /**
+     * The muted outline coin, drawn in currentColor like its toolbar neighbours.
+     * The ¥ is Lucide's `japanese-yen` glyph (ISC) scaled by 0.47 into the
+     * shipped icon set's 16-unit grid, inside a rim of r=6 (2–14) with the same
+     * 1px stroke as the icons beside it. 0.47 is the largest scale whose arm
+     * tips still clear the rim's inner edge (10s <= 5.5): a hand-drawn ¥ before
+     * this had short arms and a squashed body, which read as a warped glyph.
+     */
     function CoinGlyph() {
       return h('svg', {
-        viewBox: '0 0 24 24', width: 15, height: 15, 'aria-hidden': true,
-        style: { display: 'block', flex: 'none', opacity: 0.8 },
+        viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true,
+        style: { display: 'block', flex: 'none' },
       },
-        h('circle', { cx: 12, cy: 12, r: 8.5, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }),
+        h('circle', { cx: 8, cy: 8, r: 6, stroke: 'currentColor', strokeWidth: 1 }),
         h('path', {
-          d: 'M9.2 8.4 L12 11.2 L14.8 8.4 M12 11.2 V16 M9.8 12.8 H14.2 M9.8 14.5 H14.2',
-          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          d: 'M10.82 4.24 L8 8 L5.18 4.24 M8 8 V11.76 M5.88 8.47 H10.12 M5.88 10.35 H10.12',
+          stroke: 'currentColor', strokeWidth: 1,
           strokeLinecap: 'round', strokeLinejoin: 'round',
         }),
       )
@@ -275,13 +293,21 @@ window.__ModuleLoader__.load({
       return PEAK_WINDOWS.some(([from, to]) => minute >= from && minute < to) ? 'peak' : 'offpeak'
     }
 
-    /** Format one amount with the account currency; raw text stays the fallback. */
+    /**
+     * Format one amount with the account currency; raw text stays the fallback.
+     * Amounts under one unit keep three decimals: a balance of ¥0.993 rounded to
+     * ¥0.99 hides exactly the part that matters when the account runs low.
+     */
     function formatAmount(currency, raw) {
       if (currency === 'CNY' || currency === 'USD') {
         const n = Number(raw)
         if (Number.isFinite(n)) {
+          const digits = Math.abs(n) < 1 ? 3 : 2
           try {
-            return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(n)
+            return new Intl.NumberFormat(undefined, {
+              style: 'currency', currency,
+              minimumFractionDigits: digits, maximumFractionDigits: digits,
+            }).format(n)
           } catch {
             // Fall back to the plain rendering below.
           }
@@ -467,10 +493,12 @@ window.__ModuleLoader__.load({
       /** Only rate cards that swing with the clock earn a peak/off-peak hint. */
       const peakValley = body?.peakValley === true
 
-      // The strip resolves its account from the prefetched table, so a switch
-      // is immediate: no loading text, just the new account's balance. A
-      // quiet dash stands in only before the first successful read.
-      let balanceText = '—'
+      // The strip stays short: the session's spend, then the account's balance,
+      // then — only when the rate card actually swings with the clock — the
+      // period tag. The account label is deliberately absent: the balance
+      // already follows the model you picked, so naming that model here would
+      // only repeat the selector.
+      let balanceText
       let tone
       if (summary !== undefined) {
         balanceText = kind === 'mimo-plan'
@@ -479,12 +507,23 @@ window.__ModuleLoader__.load({
         if (account.is_available !== true) tone = ERROR
       }
 
-      const costText = cost !== undefined && cost !== null && Number.isFinite(cost.costCNY)
-        ? `${t('strip.session')} ${formatCost(cost.costCNY)} · `
-        : ''
-      const accountWord = kind === 'mimo-plan' ? t('strip.plan') : t('strip.balance')
-      const accountLabel = source?.label ? `${source.label} ` : ''
-      const stripText = `${costText}${accountLabel}${accountWord} ${balanceText}${peakValley ? ` · ${periodTag}` : ''}`
+      const costReady = cost !== undefined && cost !== null && Number.isFinite(cost.costCNY)
+      /**
+       * A balance earns its place only when this model's channel really has one:
+       * a model with no rate card (unpriced, so its account is a guess) or a
+       * channel without a live balance route leaves the strip with the spend
+       * alone, never a placeholder dash.
+       */
+      const balanceVisible = balanceText !== undefined && body?.priced !== false
+
+      const segments = []
+      if (costReady) segments.push(`${t('strip.session')} ${formatCost(cost.costCNY)}`)
+      if (balanceVisible) {
+        const accountWord = kind === 'mimo-plan' ? t('strip.plan') : t('strip.balance')
+        segments.push(`${accountWord} ${balanceText}`)
+        if (peakValley) segments.push(periodTag)
+      }
+      const stripText = segments.length > 0 ? segments.join(' · ') : '—'
 
       const tooltip = balance.body === null && balance.status !== 'loading'
         ? t(`state.${balance.status}.hint`)
@@ -492,7 +531,6 @@ window.__ModuleLoader__.load({
 
       /** Why the spend figure is missing, tied to the Host's registration status. */
       const projection = body?.projection
-      const costReady = cost !== undefined && cost !== null && Number.isFinite(cost.costCNY)
       const costHint = costReady
         ? null
         : projection === undefined

@@ -5,15 +5,15 @@ A plugin that shows **this conversation's spend, your account balance, and the c
 
 ## 功能 / Features
 
-- **对话内常驻一行**：打开任意会话，输入框下方自动显示「本会话 ¥0.42 · 余额 ¥2.77 · 空闲」，与工具条风格融为一体，零点击、每 60 秒自动刷新。
-  An **always-on one-liner below the composer**: `Session ¥0.42 · Balance ¥2.77 · off-peak`, in the toolbar's own style, refreshed every 60 seconds.
+- **对话内常驻一行**：打开任意会话，输入框下方自动显示「会话 ¥0.42 · 余额 ¥2.77 · 空」，与工具条风格融为一体，零点击、每 60 秒自动刷新。
+  An **always-on one-liner below the composer**: `Session ¥0.42 · Balance ¥2.77 · off`, in the toolbar's own style, refreshed every 60 seconds.
 - **本会话消费（按会话记账）**：逐笔统计本对话每次模型请求的 token 用量，按**请求发生当时**的峰谷单价与模型价目计费累加。切换对话即显示该对话自己的消费，互不混淆。
   **Per-conversation spend**: every billed model request in this conversation is priced at the peak/off-peak rate and model rate card in effect when it ran. Switching conversations shows that conversation's own total.
 - **点击弹出明细**（与"Token 用量"弹窗同款交互）：**按模型列出本会话花费**（每个模型一行，含未知模型）、余额构成（充值 / 赠送）、当前计价时段、未收录模型的估算标注。**token 用量明细不在此重复**——那归工具条上的"Token 用量"弹窗管。不再占用侧边栏。
   **Click for a dialog** (the Token-usage popup's interaction): **per-model spend rows** for this conversation (one row per model, unknown models included), the balance split (top-up / granted), the billing period, and estimate flags for unlisted models. **Token counts are not duplicated here** — they belong to the toolbar's Token-usage dialog. Nothing lives in the sidebar.
-- **余额跟随当前模型**：会话用哪个渠道的模型，余额就显示哪个账户——MiMo 显示小米账户（现金/赠金/授信），Token Plan 渠道显示套餐余量，DeepSeek 模型显示 DeepSeek 余额。跟随的是**模型选择器的当前选择**（`modelSelection` 投影），切换后立即生效、**无"加载中"过渡**：插件预取所有渠道账户，切换时本地秒切。渠道没有余额接口时安静显示"—"。
-  **Balance follows the model**: whichever channel the session's model bills against is the account shown — the Xiaomi account for MiMo, plan remaining for Token Plan channels, DeepSeek for DeepSeek models. It follows the **live selector choice** (the `modelSelection` projection) and applies instantly with **no loading state**: all accounts are prefetched, so a switch picks the cached account locally. A channel without a balance API shows a quiet "—".
-- **峰谷标签按需显示**："高峰 / 空闲"只在当前模型的价目确实随峰谷浮动时显示（DeepSeek 系）；MiMo 等平价模型不显示。
+- **余额跟随当前模型**：会话用哪个渠道的模型，余额就显示哪个账户——MiMo 显示小米账户（现金/赠金/授信），Token Plan 渠道显示套餐余量，DeepSeek 模型显示 DeepSeek 余额。跟随的是**模型选择器的当前选择**（`modelSelection` 投影），切换后立即生效、**无"加载中"过渡**：插件预取所有渠道账户，切换时本地秒切。条上**不再写渠道名**（余额本来就跟着你选的模型走，再写一遍等于重复选择器）；渠道没有余额接口、或该模型未收录价目时，**整段余额直接不显示**，只留会话消费，而不是挂一个"—"。
+  **Balance follows the model**: whichever channel the session's model bills against is the account shown — the Xiaomi account for MiMo, plan remaining for Token Plan channels, DeepSeek for DeepSeek models. It follows the **live selector choice** (the `modelSelection` projection) and applies instantly with **no loading state**: all accounts are prefetched, so a switch picks the cached account locally. The strip **names no channel** — the balance already follows the selected model — and when a channel has no balance API, or the model has no rate card, the **whole balance segment is dropped**: only the session spend remains, never a "—" placeholder.
+- **峰谷标签按需显示**："峰 / 空"只在当前模型的价目确实随峰谷浮动时显示（DeepSeek 系）；MiMo 等平价模型不显示。
   **Peak/off-peak tag on demand**: the tag appears only when the current model's rate card actually swings with the clock (DeepSeek cards); flat-rate models such as MiMo show none.
 - 中英文界面随 DSH 语言设置切换。
   English and Chinese copy follows the DSH language setting.

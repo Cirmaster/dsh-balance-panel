@@ -553,6 +553,7 @@ export function apply(ctx, config = {}) {
         return
       }
       let payload
+      let priced = false
       try {
         const url = new URL(req.url ?? '/', 'http://localhost')
         const provider = url.searchParams.get('provider') ?? undefined
@@ -566,7 +567,11 @@ export function apply(ctx, config = {}) {
           ?? (named ? undefined : fallbackSource)
         // Peak/off-peak hints belong only to rate cards that actually swing
         // with the clock; flat-rate models show no such hint.
-        const peakValley = ((resolveRates(selection.model ?? '', customRates).rates.peakFactor) ?? 1) > 1
+        const resolvedRates = resolveRates(selection.model ?? '', customRates)
+        const peakValley = ((resolvedRates.rates.peakFactor) ?? 1) > 1
+        // An unpriced model has no known rate card, so the strip withholds the
+        // balance beside it rather than pairing a guess with a live figure.
+        priced = resolvedRates.matched
         if (url.searchParams.get('all') === '1') {
           // One call answers every account, so the browser prefetches all of
           // them and switches accounts locally with no loading state. Every
@@ -605,6 +610,7 @@ export function apply(ctx, config = {}) {
       res.setHeader('cache-control', 'no-store')
       res.end(JSON.stringify({
         ...payload,
+        priced,
         projection: projectionStatus,
         ...(foldFailures > 0 ? { projectionFoldFailures: foldFailures } : {}),
       }))
