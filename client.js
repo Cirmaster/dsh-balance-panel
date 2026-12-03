@@ -171,6 +171,8 @@ window.__ModuleLoader__.load({
       'font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary, inherit);cursor:default}',
       '.dsh-balance-popup .title{display:flex;justify-content:space-between;gap:16px;margin-bottom:8px;',
       'color:var(--dsw-alias-label-primary, inherit);font-weight:500}',
+      '.dsh-balance-popup .tlabel{align-items:center;gap:6px;min-width:0;display:inline-flex}',
+      '.dsh-balance-popup .tlabel svg{flex:none;width:14px;height:14px}',
       '.dsh-balance-popup .v{font-variant-numeric:tabular-nums}',
       '.dsh-balance-popup .rule{margin-bottom:10px;border-top:0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))}',
       '.dsh-balance-popup .rows{display:grid;grid-template-columns:minmax(76px, auto) minmax(0, 1fr);gap:6px 16px}',
@@ -179,6 +181,67 @@ window.__ModuleLoader__.load({
       '.dsh-balance-popup .note{opacity:.75;margin-top:10px;white-space:normal}',
       '.dsh-balance-popup .warn{color:var(--dsw-alias-state-warn-primary, #c98a1a);margin-top:10px;white-space:normal}',
     ].join('')
+
+    /** The shipped statistics dialog's placement constants: viewport margin, trigger gap. */
+    const PANEL_MARGIN = 12
+    const PANEL_GAP = 8
+    /**
+     * Unplaced portal panel: laid out but invisible, so the first clamp
+     * measures the dialog's real width and height instead of guessing.
+     */
+    const MEASURE_STYLE = { visibility: 'hidden', left: 0, top: 0 }
+
+    /**
+     * Keep the portaled dialog anchored to the strip, the way the shipped
+     * statistics dialog does: a fixed-position panel computed from the
+     * trigger's viewport rect goes stale the moment the window resizes or
+     * anything scrolls, so the seat is re-measured on `resize`, on scroll in
+     * the capture phase (nested scrollers included), and whenever the panel
+     * itself changes size while open. Placement prefers above the strip and
+     * falls back below it when the headroom is gone; the result is clamped
+     * inside the viewport, so shrinking the window pulls the dialog back in
+     * rather than leaving it hanging off-screen.
+     * @param options - the open state, the trigger and panel refs, gap, margin.
+     * @returns `left`/`top` for the panel, or null before the first measure.
+     */
+    function useAnchoredSeat({ open, anchorRef, panelRef, gap = PANEL_GAP, margin = PANEL_MARGIN }) {
+      const [position, setPosition] = React.useState(null)
+      React.useLayoutEffect(() => {
+        if (!open) {
+          setPosition(null)
+          return undefined
+        }
+        const place = () => {
+          const rect = anchorRef.current?.getBoundingClientRect()
+          if (rect === undefined) return
+          const panel = panelRef.current
+          const width = panel?.offsetWidth ?? 0
+          const height = panel?.offsetHeight ?? 0
+          // Below the strip only when the measured panel cannot fit above it.
+          const above = height === 0 ? rect.top > 280 : rect.top - gap - height >= margin
+          let left = rect.left
+          let top = above ? rect.top - gap - height : rect.bottom + gap
+          if (width > 0) left = Math.min(Math.max(left, margin), window.innerWidth - width - margin)
+          if (height > 0) top = Math.min(Math.max(top, margin), window.innerHeight - height - margin)
+          setPosition({ left, top })
+        }
+        place()
+        window.addEventListener('scroll', place, true)
+        window.addEventListener('resize', place)
+        const panel = panelRef.current
+        let observer = null
+        if (typeof ResizeObserver !== 'undefined' && panel !== null) {
+          observer = new ResizeObserver(place)
+          observer.observe(panel)
+        }
+        return () => {
+          observer?.disconnect()
+          window.removeEventListener('scroll', place, true)
+          window.removeEventListener('resize', place)
+        }
+      }, [open, anchorRef, panelRef, gap, margin])
+      return position
+    }
 
     /** The muted outline coin, drawn in currentColor like its toolbar neighbours. */
     function CoinGlyph() {
@@ -310,7 +373,8 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       const buttonRef = React.useRef(null)
       const popupRef = React.useRef(null)
-      const [place, setPlace] = React.useState(null)
+      /** Viewport-clamped seat; re-measured on resize, scroll, and panel growth. */
+      const place = useAnchoredSeat({ open, anchorRef: buttonRef, panelRef: popupRef })
 
       /** The session-bound projection face the dock passes to every entry. */
       const useProjection = props && typeof props.useProjection === 'function' ? props.useProjection : null
@@ -362,18 +426,8 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [settledCost, load])
 
-      /** Anchor the dialog above the strip; below it when there is no headroom. */
+      /** Open the dialog; the seat measures itself once the panel is mounted. */
       const openDialog = React.useCallback(() => {
-        const rect = buttonRef.current?.getBoundingClientRect()
-        if (rect !== undefined) {
-          const above = rect.top > 280
-          setPlace({
-            left: Math.max(12, Math.min(rect.left, window.innerWidth - 312)),
-            ...(above
-              ? { bottom: Math.max(12, window.innerHeight - rect.top + 8) }
-              : { top: Math.min(rect.bottom + 8, window.innerHeight - 220) }),
-          })
-        }
         setOpen(true)
       }, [])
 
@@ -451,10 +505,12 @@ window.__ModuleLoader__.load({
       const popup = open && h('div', {
         ref: popupRef, className: 'dsh-balance-popup', role: 'dialog',
         'aria-label': t('popup.title'),
-        style: { ...(place ?? {}) },
+        style: { ...(place ?? MEASURE_STYLE) },
       },
         h('div', { className: 'title' },
-          h('span', null, t('popup.title')),
+          h('span', { className: 'tlabel' },
+            h(CoinGlyph, null),
+            h('span', null, t('popup.title'))),
           h('span', { className: 'v' }, costReady ? formatCost(cost.costCNY) : '—')),
         costReady && cost.byModel !== undefined && Object.keys(cost.byModel).length > 0
           ? h(React.Fragment, null,
