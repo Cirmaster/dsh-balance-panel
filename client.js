@@ -1,0 +1,567 @@
+/**
+ * Client half of the DeepSeek balance strip: one muted line in the composer
+ * toolbar's own style — this conversation's spend, the account balance, and
+ * the current pricing period — with zero clicks to read. Clicking opens a
+ * small dialog (the Token-usage pill's interaction) with the spend
+ * breakdown; nothing lives in the sidebar.
+ *
+ * The per-conversation spend rides the durable `balanceCost` session
+ * projection through the dock face's `useProjection` hook, so the figure is
+ * exactly this session's and switches with the conversation. The account
+ * balance polls the Host's trusted route; both queries are free account
+ * lookups that never spend balance.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-balance-panel',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    /** Portals keep the dialog out of the toolbar's stacking context; degrade to inline if absent. */
+    let createPortal
+    try {
+      createPortal = require('react-dom').createPortal
+    } catch {
+      createPortal = null
+    }
+
+    /** This package's copy namespace. */
+    const NS = 'balancePanel'
+    /** The panel's refresh cadence; the Host caches upstream queries. */
+    const REFRESH_MS = 60000
+    /**
+     * Quiet period after a settled request before re-reading the balance: long
+     * enough to coalesce a turn's rapid step chain, short enough that the
+     * snapshot still describes the moment the turn ended.
+     */
+    const SETTLE_MS = 2500
+
+    /** Baseline dictionaries; the active language switches rendered copy live. */
+    const STRINGS = {
+      en: {
+        'strip.session': 'Session',
+        'strip.balance': 'Balance',
+        'strip.plan': 'plan left',
+        'strip.tooltip': 'Click for details.',
+        'strip.loading': 'Loading…',
+        'popup.title': 'This conversation',
+        'popup.balance': 'Account balance',
+        'popup.account': 'Account',
+        'balance.cash': 'Cash',
+        'balance.gift': 'Bonus',
+        'balance.frozen': 'Frozen',
+        'balance.credit': 'Credit available',
+        'plan.code': 'Plan',
+        'plan.period': 'Period ends',
+        'plan.total': 'Total',
+        'plan.used': 'Used',
+        'plan.left': 'Left',
+        'popup.period': 'Billing period',
+        'popup.unknownModel': 'Unknown model',
+        'popup.unmatched': 'Not in the rate table — priced by the nearest card:',
+        'popup.method': 'Priced at each request’s model rate card (DeepSeek cards swing with peak/off-peak).',
+        'popup.free': 'Balance queries are free.',
+        'popup.costPending': 'Spend tracking is loading; give it a moment.',
+        'popup.costRestart': 'Spend tracking needs a restart: fully quit and reopen DeepSeek Harness.',
+        'popup.costFailed': 'Spend projection registration failed:',
+        'pricing.peak': 'Peak hours',
+        'pricing.offpeak': 'Off-peak (half price)',
+        'pricing.peak.tag': 'peak',
+        'pricing.offpeak.tag': 'off-peak',
+        'balance.topped': 'top-up',
+        'balance.granted': 'granted',
+        'state.loading': 'Loading balance…',
+        'state.missing-key': 'No API key configured',
+        'state.missing-key.hint': 'Set the API key in Settings → Models, or the DEEPSEEK_API_KEY environment variable, then refresh.',
+        'state.invalid-key': 'The API key was refused',
+        'state.invalid-key.hint': 'Check the API key in Settings → Models, then refresh.',
+        'state.unauthenticated': 'Not authenticated with this Harness',
+        'state.unauthenticated.hint': 'Sign in to DeepSeek Harness in this browser, then refresh.',
+        'state.timeout': 'Balance query timed out',
+        'state.timeout.hint': 'The DeepSeek API responded too slowly; it usually recovers on the next refresh.',
+        'state.network': 'Cannot reach the network',
+        'state.network.hint': 'Check the network connection, then refresh.',
+        'state.rate-limited': 'Too many balance queries',
+        'state.rate-limited.hint': 'The DeepSeek API is rate-limiting; wait a moment, then refresh.',
+        'state.unavailable': 'Balance service temporarily unavailable',
+        'state.unavailable.hint': 'The DeepSeek API failed once; it usually recovers on the next refresh.',
+        'state.error': 'Cannot reach the balance service',
+        'state.error.hint': 'Check the network connection, then refresh.',
+        'state.unsupported': 'No balance API for this channel',
+        'state.unsupported.hint': 'This model’s provider has no balance-query endpoint, so its balance cannot be shown.',
+      },
+      zh: {
+        'strip.session': '本会话',
+        'strip.balance': '余额',
+        'strip.plan': '套餐余量',
+        'strip.tooltip': '点击查看明细。',
+        'strip.loading': '加载中…',
+        'popup.title': '本会话消费',
+        'popup.balance': '账户余额',
+        'popup.account': '当前账户',
+        'balance.cash': '现金',
+        'balance.gift': '赠金',
+        'balance.frozen': '冻结',
+        'balance.credit': '可用授信',
+        'plan.code': '套餐',
+        'plan.period': '有效期至',
+        'plan.total': '总量',
+        'plan.used': '已用',
+        'plan.left': '剩余',
+        'popup.period': '计价时段',
+        'popup.unknownModel': '未知模型',
+        'popup.unmatched': '以下模型未在价目表中，按最接近档估算：',
+        'popup.method': '按各次请求发生时的模型价目计费（DeepSeek 系随峰谷浮动）。',
+        'popup.free': '查询余额免费。',
+        'popup.costPending': '消费统计加载中，稍候即出。',
+        'popup.costRestart': '消费统计需要重启生效：请完全退出并重启 DeepSeek Harness。',
+        'popup.costFailed': '消费投影注册失败：',
+        'pricing.peak': '高峰时段',
+        'pricing.offpeak': '空闲时段（半价）',
+        'pricing.peak.tag': '高峰',
+        'pricing.offpeak.tag': '空闲',
+        'balance.topped': '充值',
+        'balance.granted': '赠送',
+        'state.loading': '正在加载余额…',
+        'state.missing-key': '未配置 API Key',
+        'state.missing-key.hint': '请在 设置 → 模型 中配置 API Key（或环境变量 DEEPSEEK_API_KEY），然后点击刷新。',
+        'state.invalid-key': 'API Key 被拒绝',
+        'state.invalid-key.hint': '请检查 设置 → 模型 中的 API Key，然后点击刷新。',
+        'state.unauthenticated': '未通过浏览器认证',
+        'state.unauthenticated.hint': '请在浏览器中登录 DeepSeek Harness，然后点击刷新。',
+        'state.timeout': '余额查询超时',
+        'state.timeout.hint': 'DeepSeek 接口响应过慢，通常下一次刷新会自动恢复。',
+        'state.network': '网络无法连接',
+        'state.network.hint': '请检查网络连接后点击刷新。',
+        'state.rate-limited': '余额查询过于频繁',
+        'state.rate-limited.hint': 'DeepSeek 接口正在限流，请稍后刷新。',
+        'state.unavailable': '余额服务暂时不可用',
+        'state.unavailable.hint': 'DeepSeek 接口临时出错，通常下一次刷新会自动恢复。',
+        'state.error': '无法连接余额服务',
+        'state.error.hint': '请检查网络连接后点击刷新。',
+        'state.unsupported': '该渠道暂无余额接口',
+        'state.unsupported.hint': '此模型的提供渠道没有余额查询接口，无法显示其余额。',
+      },
+    }
+
+    /** Namespace-bound translate, assigned when the plugin applies. */
+    let t = key => key
+
+    /** Theme tokens with fallbacks so a renamed token degrades, never breaks. */
+    const ERROR = 'var(--dsw-alias-state-error-primary, #d5453e)'
+    const TEXT_SIZE = 'var(--dsh-content-font-size, 14px)'
+
+    /**
+     * Component-local styles rendered as a React element, so unmounting
+     * removes them. The strip stays in the toolbar's visual language; the
+     * dialog mirrors the shipped statistics dialog's skin token for token.
+     */
+    const CSS = [
+      '.dsh-balance-strip{display:flex;align-items:center;gap:6px;padding:3px 8px;',
+      'border:0;border-radius:8px;background:transparent;font:inherit;color:inherit;',
+      `font-size:calc(${TEXT_SIZE} - 2px);white-space:nowrap;cursor:pointer;opacity:.85}`,
+      '.dsh-balance-strip:hover{background:var(--dsw-alias-card-fill, rgba(127,127,127,.12));opacity:1}',
+      '.dsh-balance-strip:active{opacity:.7}',
+      '.dsh-balance-strip:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, #4176e6);outline-offset:1px}',
+      '.dsh-balance-popup{box-sizing:border-box;position:fixed;z-index:1100;',
+      'width:max-content;min-width:min(300px, calc(100vw - 24px));max-width:min(440px, calc(100vw - 24px));',
+      'max-height:calc(100dvh - 24px);overflow-x:hidden;overflow-y:auto;padding:16px;',
+      'border:0;border-radius:var(--dsw-radius-lg, 12px);background:var(--dsw-specific-menu, #26282c);',
+      'backdrop-filter:var(--dsw-menu-backdrop-filter, none);',
+      'box-shadow:var(--dsw-elevation-prominent, 0 8px 28px rgba(0,0,0,.32));',
+      'font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary, inherit);cursor:default}',
+      '.dsh-balance-popup .title{display:flex;justify-content:space-between;gap:16px;margin-bottom:8px;',
+      'color:var(--dsw-alias-label-primary, inherit);font-weight:500}',
+      '.dsh-balance-popup .v{font-variant-numeric:tabular-nums}',
+      '.dsh-balance-popup .rule{margin-bottom:10px;border-top:0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))}',
+      '.dsh-balance-popup .rows{display:grid;grid-template-columns:minmax(76px, auto) minmax(0, 1fr);gap:6px 16px}',
+      '.dsh-balance-popup .rows + .rows{margin-top:10px}',
+      '.dsh-balance-popup .rows .v{justify-self:end;text-align:right}',
+      '.dsh-balance-popup .note{opacity:.75;margin-top:10px;white-space:normal}',
+      '.dsh-balance-popup .warn{color:var(--dsw-alias-state-warn-primary, #c98a1a);margin-top:10px;white-space:normal}',
+    ].join('')
+
+    /** The muted outline coin, drawn in currentColor like its toolbar neighbours. */
+    function CoinGlyph() {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 15, height: 15, 'aria-hidden': true,
+        style: { display: 'block', flex: 'none', opacity: 0.8 },
+      },
+        h('circle', { cx: 12, cy: 12, r: 8.5, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 }),
+        h('path', {
+          d: 'M9.2 8.4 L12 11.2 L14.8 8.4 M12 11.2 V16 M9.8 12.8 H14.2 M9.8 14.5 H14.2',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.3,
+          strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      )
+    }
+
+    /**
+     * DeepSeek peak/off-peak billing, per the official pricing page: peak is
+     * Beijing-time weekdays 09:00–12:00 and 14:00–18:00 (excluding Chinese
+     * public holidays, which this plugin does not track); every other hour —
+     * nights, weekends, holidays — is off-peak at half the peak rate.
+     */
+    const BEIJING_OFFSET_MS = 8 * 3600 * 1000
+    const PEAK_WINDOWS = [[540, 720], [840, 1080]]
+
+    /** The current pricing period: 'peak' | 'offpeak'. */
+    function pricingPeriod(now = new Date()) {
+      const b = new Date(now.getTime() + BEIJING_OFFSET_MS)
+      if (b.getUTCDay() < 1 || b.getUTCDay() > 5) return 'offpeak'
+      const minute = b.getUTCHours() * 60 + b.getUTCMinutes()
+      return PEAK_WINDOWS.some(([from, to]) => minute >= from && minute < to) ? 'peak' : 'offpeak'
+    }
+
+    /** Format one amount with the account currency; raw text stays the fallback. */
+    function formatAmount(currency, raw) {
+      if (currency === 'CNY' || currency === 'USD') {
+        const n = Number(raw)
+        if (Number.isFinite(n)) {
+          try {
+            return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(n)
+          } catch {
+            // Fall back to the plain rendering below.
+          }
+        }
+      }
+      return (currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : '') + raw
+    }
+
+    /** CNY money text: extra decimals below one fen keep small spends visible. */
+    function formatCost(value) {
+      const n = Number(value)
+      if (!Number.isFinite(n)) return '—'
+      return `¥${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`
+    }
+
+    /** Grouped token/credit count. */
+    function formatTokens(value) {
+      const n = Number(value)
+      return Number.isFinite(n) ? new Intl.NumberFormat().format(n) : '—'
+    }
+
+    /**
+     * One read of EVERY account's balance plus the source table: the strip
+     * resolves its account locally from this prefetched picture, so a model
+     * switch changes the displayed balance with no loading state at all.
+     */
+    async function fetchAccounts(provider, model, fresh = false) {
+      try {
+        const query = new URLSearchParams({ all: '1' })
+        if (provider) query.set('provider', provider)
+        if (model) query.set('model', model)
+        // A fresh read bypasses the Host's cache window, so a just-finished
+        // turn's spend and the upstream balance share one instant.
+        if (fresh) query.set('fresh', '1')
+        const res = await fetch(`/dsh-balance-panel/balance?${query}`, { headers: { accept: 'application/json' } })
+        if (res.status === 401 || res.status === 403) return { status: 'unauthenticated' }
+        if (!res.ok) return { status: 'unavailable' }
+        const type = res.headers.get('content-type') || ''
+        if (!type.includes('json')) return { status: 'error' }
+        let body
+        try {
+          body = await res.json()
+        } catch {
+          return { status: 'error' }
+        }
+        if (body && body.ok === true) return { status: 'ok', body }
+        const code = body?.code
+        return {
+          status: code === 'missing-key' || code === 'invalid-key' || code === 'timeout'
+            || code === 'network' || code === 'rate-limited' || code === 'unsupported' ? code : 'unavailable',
+        }
+      } catch {
+        return { status: 'error' }
+      }
+    }
+
+    /** The account id a provider/model route bills against (mirrors the Host resolver). */
+    function resolveAccountId(sources, provider, model) {
+      const route = String(provider ?? '').toLowerCase()
+      const name = String(model ?? '').toLowerCase()
+      let best
+      for (const source of sources) {
+        const needle = String(source.provider ?? '').toLowerCase()
+        if (needle.length === 0 || !route.includes(needle)) continue
+        if (best === undefined || needle.length > String(best.provider ?? '').toLowerCase().length) best = source
+      }
+      if (best !== undefined) return best.id
+      for (const source of sources) {
+        const needle = String(source.model ?? '').toLowerCase()
+        if (needle.length > 0 && name.includes(needle)) return source.id
+      }
+      return null
+    }
+
+    /** Dialog row cells: a label and its right-aligned reading. */
+    function Row({ label, value }) {
+      return h(React.Fragment, null,
+        h('span', null, label),
+        h('span', { className: 'v' }, value),
+      )
+    }
+
+    /**
+     * The always-visible strip below the composer plus its click-open dialog:
+     * this conversation's spend, the account balance, and the billing period.
+     */
+    function BalanceStrip(props) {
+      const [balance, setBalance] = React.useState({ status: 'loading', body: null })
+      const [open, setOpen] = React.useState(false)
+      const buttonRef = React.useRef(null)
+      const popupRef = React.useRef(null)
+      const [place, setPlace] = React.useState(null)
+
+      /** The session-bound projection face the dock passes to every entry. */
+      const useProjection = props && typeof props.useProjection === 'function' ? props.useProjection : null
+      const cost = useProjection ? useProjection('balanceCost') : undefined
+      /** The session's CURRENT model choice (a switch counts before its first request). */
+      const selection = useProjection ? useProjection('modelSelection') : undefined
+
+      /**
+       * The account the strip follows: the live selection first, then the
+       * model of the last billed request, else the Host's default route.
+       */
+      const chosen = selection?.next ?? selection?.lastUsed
+      const provider = chosen?.provider ?? cost?.provider ?? ''
+      const model = chosen?.model ?? cost?.model ?? ''
+
+      /** Only the newest read may publish; older in-flight reads are dropped. */
+      const genRef = React.useRef(0)
+      const load = React.useCallback(async (fresh = false) => {
+        const generation = ++genRef.current
+        const next = await fetchAccounts(provider, model, fresh)
+        if (generation !== genRef.current) return
+        setBalance(prev => (next.status === 'ok'
+          ? { status: 'ok', body: next.body }
+          : prev.body !== null
+            ? prev // Failures stay quiet: the last good picture stands.
+            : { status: next.status, body: null }))
+      }, [provider, model])
+
+      React.useEffect(() => {
+        let alive = true
+        const tick = () => { if (alive) void load() }
+        tick()
+        const timer = setInterval(tick, REFRESH_MS)
+        return () => { alive = false; clearInterval(timer) }
+      }, [load])
+
+      /**
+       * The spend projection moves only when a request settles, so a change
+       * means this conversation just spent. Re-read the balance once the burst
+       * of steps goes quiet: the strip then shows a same-moment pair instead of
+       * lending the balance a stale figure from before the turn.
+       */
+      const settledCost = cost?.costCNY
+      const settledRef = React.useRef(settledCost)
+      React.useEffect(() => {
+        if (settledCost === settledRef.current) return undefined
+        settledRef.current = settledCost
+        const timer = setTimeout(() => { void load(true) }, SETTLE_MS)
+        return () => clearTimeout(timer)
+      }, [settledCost, load])
+
+      /** Anchor the dialog above the strip; below it when there is no headroom. */
+      const openDialog = React.useCallback(() => {
+        const rect = buttonRef.current?.getBoundingClientRect()
+        if (rect !== undefined) {
+          const above = rect.top > 280
+          setPlace({
+            left: Math.max(12, Math.min(rect.left, window.innerWidth - 312)),
+            ...(above
+              ? { bottom: Math.max(12, window.innerHeight - rect.top + 8) }
+              : { top: Math.min(rect.bottom + 8, window.innerHeight - 220) }),
+          })
+        }
+        setOpen(true)
+      }, [])
+
+      /** Escape or an outside press closes the dialog, like the dock's own. */
+      React.useEffect(() => {
+        if (!open) return undefined
+        const onKey = event => {
+          if (event.key === 'Escape') setOpen(false)
+        }
+        const onDown = event => {
+          if (popupRef.current?.contains(event.target) === true) return
+          if (buttonRef.current?.contains(event.target) === true) return
+          setOpen(false)
+        }
+        document.addEventListener('keydown', onKey)
+        document.addEventListener('pointerdown', onDown)
+        return () => {
+          document.removeEventListener('keydown', onKey)
+          document.removeEventListener('pointerdown', onDown)
+        }
+      }, [open])
+
+      const period = pricingPeriod()
+      const periodTag = t(period === 'peak' ? 'pricing.peak.tag' : 'pricing.offpeak.tag')
+
+      const body = balance.body
+      const sourcesMeta = body?.sources ?? []
+      const currentId = body !== null
+        ? (resolveAccountId(sourcesMeta, provider, model) ?? body.current ?? null)
+        : null
+      const account = body !== null && currentId !== null
+        ? body.accounts.find(entry => entry?.source?.id === currentId)
+        : undefined
+      const source = account?.source
+      const kind = source?.kind
+      const summary = account !== undefined && account.ok === true ? account.summary : undefined
+      /** Only rate cards that swing with the clock earn a peak/off-peak hint. */
+      const peakValley = body?.peakValley === true
+
+      // The strip resolves its account from the prefetched table, so a switch
+      // is immediate: no loading text, just the new account's balance. A
+      // quiet dash stands in only before the first successful read.
+      let balanceText = '—'
+      let tone
+      if (summary !== undefined) {
+        balanceText = kind === 'mimo-plan'
+          ? formatTokens(summary.leftCredits)
+          : formatAmount(summary.currency || 'CNY', summary.total)
+        if (account.is_available !== true) tone = ERROR
+      }
+
+      const costText = cost !== undefined && cost !== null && Number.isFinite(cost.costCNY)
+        ? `${t('strip.session')} ${formatCost(cost.costCNY)} · `
+        : ''
+      const accountWord = kind === 'mimo-plan' ? t('strip.plan') : t('strip.balance')
+      const accountLabel = source?.label ? `${source.label} ` : ''
+      const stripText = `${costText}${accountLabel}${accountWord} ${balanceText}${peakValley ? ` · ${periodTag}` : ''}`
+
+      const tooltip = balance.body === null && balance.status !== 'loading'
+        ? t(`state.${balance.status}.hint`)
+        : t('strip.tooltip')
+
+      /** Why the spend figure is missing, tied to the Host's registration status. */
+      const projection = body?.projection
+      const costReady = cost !== undefined && cost !== null && Number.isFinite(cost.costCNY)
+      const costHint = costReady
+        ? null
+        : projection === undefined
+          ? t('popup.costRestart')
+          : projection === 'ok' || projection === 'pending'
+            ? t('popup.costPending')
+            : `${t('popup.costFailed')} ${String(projection)}`
+
+      /** The dialog body: the spend breakdown, then the balance and period. */
+      const popup = open && h('div', {
+        ref: popupRef, className: 'dsh-balance-popup', role: 'dialog',
+        'aria-label': t('popup.title'),
+        style: { ...(place ?? {}) },
+      },
+        h('div', { className: 'title' },
+          h('span', null, t('popup.title')),
+          h('span', { className: 'v' }, costReady ? formatCost(cost.costCNY) : '—')),
+        costReady && cost.byModel !== undefined && Object.keys(cost.byModel).length > 0
+          ? h(React.Fragment, null,
+              h('div', { className: 'rule', 'aria-hidden': true }),
+              h('div', { className: 'rows' },
+                Object.entries(cost.byModel)
+                  .sort((left, right) => right[1] - left[1])
+                  .map(([name, amount]) => h(Row, {
+                    key: `model:${name}`,
+                    label: name === '?' ? t('popup.unknownModel') : name,
+                    value: formatCost(amount),
+                  })),
+              ))
+          : null,
+        h('div', { className: 'rule', 'aria-hidden': true }),
+        h('div', { className: 'rows' },
+          h(Row, {
+            label: t('popup.account'),
+            value: source !== undefined
+              ? `${source.label}${provider ? ` · ${provider}` : ''}`
+              : '—',
+          }),
+          balance.status === 'ok' && summary !== undefined
+            ? kind === 'mimo-plan'
+              ? h(React.Fragment, null,
+                  h(Row, {
+                    label: t('plan.code'),
+                    value: summary.planCode || summary.endAt || '—',
+                  }),
+                  summary.endAt
+                    ? h(Row, { label: t('plan.period'), value: summary.endAt })
+                    : null,
+                  h(Row, {
+                    label: `${t('plan.total')} / ${t('plan.used')}`,
+                    value: `${formatTokens(summary.totalCredits)} / ${formatTokens(summary.usedCredits)}`,
+                  }),
+                  h(Row, { label: t('plan.left'), value: formatTokens(summary.leftCredits) }),
+                )
+              : kind === 'mimo'
+                ? h(React.Fragment, null,
+                    h(Row, {
+                      label: t('popup.balance'),
+                      value: formatAmount(summary.currency || 'CNY', summary.total),
+                    }),
+                    h(Row, {
+                      label: `${t('balance.cash')} / ${t('balance.gift')}`,
+                      value: `${formatAmount(summary.currency, summary.cash)} / ${formatAmount(summary.currency, summary.gift)}`,
+                    }),
+                    h(Row, {
+                      label: t('balance.credit'),
+                      value: `${formatAmount(summary.currency, summary.creditAvailable)} / ${formatAmount(summary.currency, summary.creditLimit)}`,
+                    }),
+                    h(Row, {
+                      label: t('balance.frozen'),
+                      value: formatAmount(summary.currency, summary.frozen),
+                    }),
+                  )
+                : h(React.Fragment, null,
+                    h(Row, {
+                      label: t('popup.balance'),
+                      value: formatAmount(summary.currency || 'CNY', summary.total),
+                    }),
+                    h(Row, {
+                      label: `${t('balance.topped')} / ${t('balance.granted')}`,
+                      value: `${formatAmount(summary.currency, summary.topped)} / ${formatAmount(summary.currency, summary.granted)}`,
+                    }),
+                  )
+            : null,
+          peakValley
+            ? h(Row, { label: t('popup.period'), value: t(period === 'peak' ? 'pricing.peak' : 'pricing.offpeak') })
+            : null,
+        ),
+        h('div', { className: 'note' }, `${t('popup.method')} ${t('popup.free')}`),
+        costReady && Array.isArray(cost.unmatched) && cost.unmatched.length > 0
+          ? h('div', { className: 'warn' }, `${t('popup.unmatched')} ${cost.unmatched
+              .map(name => (name === '?' ? t('popup.unknownModel') : name))
+              .join(' · ')}`)
+          : null,
+        costHint === null ? null : h('div', { className: 'warn' }, costHint),
+      )
+
+      return h(React.Fragment, null,
+        h('style', null, CSS),
+        h('button', {
+          ref: buttonRef, type: 'button', className: 'dsh-balance-strip',
+          title: tooltip, 'aria-haspopup': 'dialog', 'aria-expanded': open,
+          style: tone ? { color: tone } : undefined,
+          onClick: () => (open ? setOpen(false) : openDialog()),
+        },
+          h(CoinGlyph, null),
+          h('span', null, stripText),
+        ),
+        createPortal && popup ? createPortal(popup, document.body) : popup,
+      )
+    }
+
+    return {
+      /** Required browser services; the plugin stays inactive without them. */
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        t = ctx.locale.bind(NS)
+        ctx.effect(() => ctx.locale.register(NS, STRINGS), 'dsh-balance-panel: dictionary')
+        ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register(
+          { name: 'conversation.composer.dock', id: '@local/dsh-balance-panel', order: 20 },
+          BalanceStrip,
+        )), 'dsh-balance-panel: composer balance strip')
+      },
+    }
+  },
+})

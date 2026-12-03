@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------------------
+# dsh-balance-panel — files that must never be committed
+# Shipped sources (index.js, client.js, locale/*.json, icon.svg,
+# cordis.patch.yml, package.json, package-lock.json, README.md) are tracked.
+# ---------------------------------------------------------------------------
+
+# Dependencies
+node_modules/
+.pnpm-store/
+jspm_packages/
+.yarn/cache/
+.yarn/unplugged/
+
+# Package-manager debug logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Secrets — the plugin resolves DEEPSEEK_API_KEY from the env / credential
+# store, so keep any local key material out of the repo.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Build output & packaging artifacts (npm pack / publish tarballs)
+dist/
+build/
+out/
+*.tgz
+*.tsbuildinfo
+
+# Test & coverage output
+coverage/
+.nyc_output/
+*.lcov
+
+# Runtime output of local debugging
+*.log
+logs/
+*.tmp
+*.bak
+*.orig
+*.swp
+
+# OS metadata
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+desktop.ini
+
+# Editor / IDE state
+.vscode/
+.idea/
+*.sublime-workspace
+*.sublime-project
+
+# Local DSH state and machine-specific profile overrides
+# (the shipped cordis.patch.yml is NOT ignored — only local variants)
+.dsh/
+*.local.yml
+cordis.patch.local.yml

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DeepSeek balance panel",
+    "description": "A one-line always-on strip below the composer showing: this conversation's spend so far (billed per request at the peak/off-peak rate and model rate card in effect when it ran), the balance of the account behind the current model's channel, and the billing period (only when the rate card swings with the clock). It matches the toolbar and refreshes every 60 seconds; clicking opens a small dialog with per-model spend rows, the balance split (top-up / granted), and the billing period (token counts stay in the toolbar's Token-usage dialog — not duplicated here). Balance queries are free account lookups (DeepSeek /user/balance, MiMo /v1/platform/balance): no tokens, no spend. The key reference is configurable with apiKeyEnv, default DEEPSEEK_API_KEY."
+  }
+}
