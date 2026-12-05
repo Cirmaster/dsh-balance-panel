@@ -18,7 +18,18 @@
  *    Switching conversations therefore shows that conversation's own
  *    spend: the projection state is keyed per session.
  *
- * Every request to the route passes the composition's `connection` trust
+ *    The same fold keeps a Beijing-day ledger, so a conversation also knows
+ *    how much of its spend landed on each of the last 7 days.
+ *
+ * 3. A second trusted route (`/dsh-balance-panel/today`) folding those day
+ *    ledgers across every conversation: the strip prices one conversation,
+ *    so an account-wide "today" (and the 7-day trend beside it) has to be
+ *    summed over the whole session corpus. It reads the projection through
+ *    `sessionQuery`'s observations, so live and stored conversations answer
+ *    from exactly the same fold, and it visits only conversations whose
+ *    header or last-prompt lies inside the window.
+ *
+ * Every request to either route passes the composition's `connection` trust
  * fence first (`requestRejection`): its Host/Origin fence defeats DNS
  * rebinding and cross-site calls, and its browser authentication gates
  * every caller.
@@ -167,6 +178,29 @@ function isPeak(time) {
   return PEAK_WINDOWS.some(([from, to]) => minute >= from && minute < to)
 }
 
+/** The Beijing calendar day (YYYY-MM-DD) of one instant — the billing clock, not the viewer's. */
+const beijingDateKey = time => new Date(time + BEIJING_OFFSET_MS).toISOString().slice(0, 10)
+
+/**
+ * Day buckets retained per session: the 7-day trend plus one slot of slack, so
+ * a request that settles just across midnight cannot drop the bucket a late
+ * replacement still has to subtract from.
+ */
+const DAY_RETENTION = 8
+
+/** The 7 Beijing days a day figure is asked about, oldest first, ending today. */
+const DAY_WINDOW = 7
+
+/** Bound one day ledger to its newest `DAY_RETENTION` dates. */
+function pruneDays(days) {
+  const keys = Object.keys(days)
+  if (keys.length <= DAY_RETENTION) return days
+  keys.sort()
+  const kept = {}
+  for (const key of keys.slice(keys.length - DAY_RETENTION)) kept[key] = days[key]
+  return kept
+}
+
 /**
  * Rate resolution: a custom `rates` config entry whose `match` occurs in the
  * model name wins, then the built-in DeepSeek cards. `matched` false means
@@ -200,6 +234,8 @@ const bucketsShape = {
   cacheWriteTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
 }
+/** One day ledger: Beijing date (`YYYY-MM-DD`) → CNY accumulated that day. */
+const daysShape = z.record(z.string(), z.number().nonnegative())
 const viewSchema = z.object({
   costCNY: z.number().nonnegative(),
   ...bucketsShape,
@@ -208,6 +244,7 @@ const viewSchema = z.object({
   byModel: z.record(z.string(), z.number().nonnegative()),
   provider: z.string().nullable(),
   model: z.string().nullable(),
+  days: daysShape,
 }).strict()
 const stateSchema = z.object({
   totals: z.object({ costCNY: z.number().nonnegative(), ...bucketsShape }).strict(),
@@ -217,12 +254,15 @@ const stateSchema = z.object({
     buckets: z.object(bucketsShape).strict(),
     costCNY: z.number().nonnegative(),
     model: z.string(),
+    day: z.string().nullable(),
   }).strict().nullable(),
   lastModel: z.string().nullable(),
   lastProvider: z.string().nullable(),
   models: z.array(z.string()).max(12),
   unmatched: z.array(z.string()).max(12),
   byModel: z.record(z.string(), z.number().nonnegative()),
+  inheritedUntil: z.number().int().nonnegative(),
+  days: daysShape,
 }).strict()
 
 /** The last usage sample embedded in an Assistant settlement's stream, if any. */
@@ -299,6 +339,29 @@ const withModelCost = (byModel, previous, priced, cost) => {
 }
 
 /**
+ * The day ledger after one settlement: the replaced contribution leaves the day
+ * it was billed on, and the new cost joins its own Beijing day. A settlement
+ * that this log inherited from its fork parent carries no day at all
+ * (`day === null`), so a subagent's copy of the parent's prefix is never billed
+ * twice in the account-wide day figure.
+ */
+const withDayCost = (days, previous, day, cost) => {
+  if (previous?.day == null && day === null) return days
+  const next = { ...days }
+  if (previous?.day != null) {
+    const left = round6((next[previous.day] ?? 0) - previous.costCNY)
+    if (left > 0) next[previous.day] = left
+    else delete next[previous.day]
+  }
+  if (day !== null) {
+    const total = round6((next[day] ?? 0) + cost)
+    if (total > 0) next[day] = total
+    else delete next[day]
+  }
+  return pruneDays(next)
+}
+
+/**
  * The `balanceCost` projection unit: per-conversation spend, priced at each
  * request's own peak/off-peak rate and model. The settlement fold mirrors
  * token-meter's `tokenUsage` semantics: a final assistant-message sample
@@ -306,12 +369,19 @@ const withModelCost = (byModel, previous, priced, cost) => {
  * closes the replacement slot so a retried attempt adds to the total. The
  * state records which models were priced (and which fell outside the rate
  * tables) so the dialog can show — and flag — the accounting basis.
+ *
+ * The same fold also keeps a Beijing-day ledger (`days`), which is what the
+ * account-wide "today" figure sums across conversations: a session total alone
+ * cannot say how much of it was spent today. Events below `inheritedUntil` are
+ * fork-inherited history — they belong to the parent's ledger, so they still
+ * count toward this conversation's total (unchanged behavior) but never toward
+ * a day bucket.
  */
 const balanceCostProjection = custom => ({
   key: 'balanceCost',
-  stateVersion: 4,
+  stateVersion: 5,
   stateSchema,
-  init: () => ({
+  init: (_header, inheritedEventCount) => ({
     totals: { costCNY: 0, ...zeroBuckets() },
     last: null,
     lastModel: null,
@@ -319,6 +389,8 @@ const balanceCostProjection = custom => ({
     models: [],
     unmatched: [],
     byModel: {},
+    inheritedUntil: Number(inheritedEventCount) || 0,
+    days: {},
   }),
   apply: (state, event) => {
     try {
@@ -366,14 +438,26 @@ const balanceCostProjection = custom => ({
       ? state.last
       : null
     const priced = model.length > 0 ? model : '?'
+    // Fork-inherited events replay in a child's log but were billed against the
+    // parent's day ledger; only events this log owns join a day bucket.
+    const day = event.seq >= (state.inheritedUntil ?? 0) ? beijingDateKey(event.time) : null
     return {
       totals: addReplacing(state.totals, previous, buckets, cost),
-      last: { turn: event.data.turn, step: event.data.step, buckets, costCNY: cost, model: priced },
+      last: {
+        turn: event.data.turn,
+        step: event.data.step,
+        buckets,
+        costCNY: cost,
+        model: priced,
+        day,
+      },
       lastModel: model.length > 0 ? model : state.lastModel,
       lastProvider: provider.length > 0 ? provider : state.lastProvider,
       models: pushUnique(state.models, priced),
       unmatched: resolved.matched ? state.unmatched : pushUnique(state.unmatched, priced),
       byModel: withModelCost(state.byModel, previous, priced, cost),
+      inheritedUntil: state.inheritedUntil ?? 0,
+      days: withDayCost(state.days ?? {}, previous, day, cost),
     }
     } catch (error) {
       foldFailures += 1
@@ -394,6 +478,7 @@ const balanceCostProjection = custom => ({
       byModel: state.byModel,
       provider: state.lastProvider,
       model: state.lastModel,
+      days: state.days,
     }),
     summary: false,
   },
@@ -664,4 +749,177 @@ export function apply(ctx, config = {}) {
   } else {
     console.error('[dsh-balance-panel] sessionProjections service missing; spend tracking disabled')
   }
+
+  /**
+   * Day ledgers already read per session, for sessions that are NOT attached to
+   * this process. A cold log cannot gain events while it stays cold, so its day
+   * figure stays valid until the session goes live again (at which point every
+   * read is fresh anyway). This is what keeps the 7-day fold from re-reading
+   * every stored conversation on each dialog open.
+   */
+  const coldDays = new Map()
+
+  /** The day ledger a projection observation carries, if the unit priced it. */
+  const observationDays = observation => {
+    const days = observation?.projections?.values?.balanceCost?.days
+    return days !== null && typeof days === 'object' ? days : {}
+  }
+
+  /**
+   * Fold today's (and the last 7 days') spend across every conversation.
+   *
+   * The strip prices one conversation, so an account-wide figure has to come
+   * from the whole corpus: each session's own `balanceCost` day ledger — the
+   * very fold that prices the strip — is read through `sessionQuery`'s
+   * observations, which answer live and cold sessions identically (a cold read
+   * restores the projection cache and replays only the tail).
+   *
+   * Only conversations that could have spent inside the window are visited:
+   * a stored session that was neither created nor prompted since is skipped
+   * entirely. `sessionController.list()` supplies the last-activity stamp from
+   * projection-cache rows without reading a single log; the session headers
+   * supply `createdAt`, and every attached session is always visited.
+   *
+   * @returns the day rows oldest-first plus today's total, or a typed refusal.
+   */
+  const aggregateDays = async () => {
+    const sessionQuery = ctx.get('sessionQuery')
+    if (sessionQuery === undefined) return { ok: false, code: 'unsupported' }
+    if (projectionStatus !== 'ok') {
+      return { ok: false, code: projectionStatus === 'pending' ? 'projection-pending' : 'projection-failed' }
+    }
+    const now = Date.now()
+    const today = beijingDateKey(now)
+    // Beijing days end at a fixed offset, so plain day arithmetic is exact here.
+    const window = Array.from({ length: DAY_WINDOW }, (_, index) =>
+      beijingDateKey(now - (DAY_WINDOW - 1 - index) * 86400000))
+    const windowStart = Date.parse(`${window[0]}T00:00:00+08:00`)
+
+    // Last activity per session: prompt time from the persisted list metadata,
+    // floored by the creation time. Cheap — headers and cache rows only.
+    const touched = new Map()
+    try {
+      const listed = await ctx.get('sessionController')?.list?.({})
+      for (const item of Array.isArray(listed?.items) ? listed.items : []) {
+        if (item?.sessionId != null) touched.set(String(item.sessionId), Number(item.updatedAt) || 0)
+      }
+    } catch {
+      // A listing failure only widens the window to "created in the window".
+    }
+    // Attached sessions are always visited, and their liveness is what makes a
+    // cached cold figure safe to reuse.
+    const sessions = ctx.get('sessions')
+    const liveIds = new Set()
+    let canProbeLive = false
+    try {
+      const attached = sessions?.list?.()
+      canProbeLive = Array.isArray(attached)
+      for (const session of attached ?? []) liveIds.add(String(session.id))
+    } catch {
+      // Without the session registry every visit is a full observation instead.
+    }
+
+    let records
+    try {
+      records = await sessionQuery.listSessions()
+    } catch {
+      return { ok: false, code: 'upstream' }
+    }
+    const candidates = records.filter(record => {
+      const id = String(record.header.id)
+      if (liveIds.has(id)) return true
+      const activity = Math.max(Number(record.header.createdAt) || 0, touched.get(id) ?? 0)
+      return activity >= windowStart
+    })
+
+    const failed = []
+    const ledgers = []
+    let cursor = 0
+    const visit = async () => {
+      while (cursor < candidates.length) {
+        const record = candidates[cursor++]
+        const id = String(record.header.id)
+        // A cold session cannot have appended since it was read, so its cached
+        // ledger stands. Only a session this process can see attached is re-read.
+        const cached = coldDays.get(id)
+        if (cached !== undefined && canProbeLive && !liveIds.has(id)) {
+          ledgers.push(cached)
+          continue
+        }
+        let observation
+        try {
+          observation = await sessionQuery.observeSession(id, { projectionMode: 'all' })
+        } catch {
+          failed.push(id)
+          continue
+        }
+        try {
+          const days = observationDays(observation)
+          if (observation.source === 'prepared') coldDays.set(id, days)
+          ledgers.push(days)
+        } finally {
+          try {
+            observation?.[Symbol.dispose]?.()
+          } catch {
+            // A lease that refuses disposal must not lose collected figures.
+          }
+        }
+      }
+    }
+    // Bounded concurrency: cold reads decompress a log each, and a dialog open
+    // should not saturate the Host's storage while the user is still typing.
+    await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, visit))
+
+    // A partial fold is still useful, but a fold that read nothing at all must
+    // not masquerade as "spent nothing today".
+    if (failed.length > 0 && failed.length === candidates.length) return { ok: false, code: 'upstream' }
+
+    const totals = new Map(window.map(date => [date, 0]))
+    let activeSessions = 0
+    for (const days of ledgers) {
+      for (const date of window) {
+        const value = Number(days[date]) || 0
+        if (value > 0) totals.set(date, round6(totals.get(date) + value))
+      }
+      if ((Number(days[today]) || 0) > 0) activeSessions += 1
+    }
+    return {
+      ok: true,
+      today,
+      todayCNY: totals.get(today),
+      days: window.map(date => ({ date, costCNY: totals.get(date) })),
+      sessions: activeSessions,
+      scanned: candidates.length,
+      ...(failed.length > 0 ? { failed: failed.length } : {}),
+      fetchedAt: new Date(now).toISOString(),
+    }
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-balance-panel/today',
+    handler: async (req, res) => {
+      if (rejected(req, res)) return
+      if (req.method !== 'GET') {
+        res.statusCode = 405
+        res.setHeader('allow', 'GET')
+        res.end()
+        return
+      }
+      let payload
+      try {
+        payload = await aggregateDays()
+      } catch {
+        payload = { ok: false, code: 'upstream' }
+      }
+      res.statusCode = 200
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.end(JSON.stringify({
+        ...payload,
+        projection: projectionStatus,
+        ...(foldFailures > 0 ? { projectionFoldFailures: foldFailures } : {}),
+      }))
+    },
+  }), 'dsh-balance-panel: GET /dsh-balance-panel/today')
 }

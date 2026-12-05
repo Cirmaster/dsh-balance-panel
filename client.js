@@ -10,6 +10,11 @@
  * exactly this session's and switches with the conversation. The account
  * balance polls the Host's trusted route; both queries are free account
  * lookups that never spend balance.
+ *
+ * The dialog additionally folds the account-wide day figure (today plus a
+ * 7-day trend) from the Host's `/dsh-balance-panel/today` route, and only
+ * while it is open: the strip above the composer keeps speaking about this
+ * conversation alone.
  */
 window.__ModuleLoader__.load({
   id: '@cirmaster/dsh-balance-panel',
@@ -56,6 +61,11 @@ window.__ModuleLoader__.load({
         'plan.used': 'Used',
         'plan.left': 'Left',
         'popup.period': 'Billing period',
+        'popup.today': 'Today',
+        'popup.trend7': 'Last 7 days',
+        'popup.todayLoading': 'Folding today’s spend…',
+        'popup.todayFailed': 'Today’s spend is unavailable right now.',
+        'popup.todayUnsupported': 'This deployment has no session-query service, so the day total cannot be folded.',
         'popup.unknownModel': 'Unknown model',
         'popup.unmatched': 'Not in the rate table — priced by the nearest card:',
         'popup.method': 'Priced at each request’s model rate card (DeepSeek cards swing with peak/off-peak).',
@@ -108,6 +118,11 @@ window.__ModuleLoader__.load({
         'plan.used': '已用',
         'plan.left': '剩余',
         'popup.period': '计价时段',
+        'popup.today': '今日消费',
+        'popup.trend7': '最近 7 天',
+        'popup.todayLoading': '正在汇总今日消费…',
+        'popup.todayFailed': '今日消费暂时取不到。',
+        'popup.todayUnsupported': '当前部署没有会话查询服务，无法汇总今日消费。',
         'popup.unknownModel': '未知模型',
         'popup.unmatched': '以下模型未在价目表中，按最接近档估算：',
         'popup.method': '按各次请求发生时的模型价目计费（DeepSeek 系随峰谷浮动）。',
@@ -172,7 +187,10 @@ window.__ModuleLoader__.load({
       'background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
       '.dsh-balance-strip:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, #4176e6);outline-offset:1px}',
       '.dsh-balance-popup{box-sizing:border-box;position:fixed;z-index:1100;',
-      'width:max-content;min-width:min(300px, calc(100vw - 24px));max-width:min(440px, calc(100vw - 24px));',
+      // Fixed, and deliberately narrow: the note paragraph is one long line, so a
+      // max-content dialog always measured up to its cap (~440px) and read as a
+      // panel rather than a popover. Long model/channel names wrap instead.
+      'width:min(320px, calc(100vw - 24px));',
       'max-height:calc(100dvh - 24px);overflow-x:hidden;overflow-y:auto;padding:16px;',
       'border:0;border-radius:var(--dsw-radius-lg, 12px);background:var(--dsw-specific-menu, #26282c);',
       'backdrop-filter:var(--dsw-menu-backdrop-filter, none);',
@@ -182,15 +200,25 @@ window.__ModuleLoader__.load({
       'color:var(--dsw-alias-label-primary, inherit);font-weight:500}',
       '.dsh-balance-popup .tlabel{align-items:center;gap:6px;min-width:0;display:inline-flex}',
       '.dsh-balance-popup .tlabel svg{flex:none;width:14px;height:14px}',
-      '.dsh-balance-popup .v{font-variant-numeric:tabular-nums}',
+      '.dsh-balance-popup .v{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}',
       // The hairline needs the same breathing room above as below: with a
       // bottom-only margin it sat right on the last row's baseline.
       '.dsh-balance-popup .rule{margin:10px 0;border-top:0.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))}',
       '.dsh-balance-popup .rows{display:grid;grid-template-columns:minmax(76px, auto) minmax(0, 1fr);gap:6px 16px}',
       '.dsh-balance-popup .rows + .rows{margin-top:10px}',
       '.dsh-balance-popup .rows .v{justify-self:end;text-align:right}',
-      '.dsh-balance-popup .note{opacity:.75;margin-top:10px;white-space:normal}',
-      '.dsh-balance-popup .warn{color:var(--dsw-alias-state-warn-primary, #c98a1a);margin-top:10px;white-space:normal}',
+      '.dsh-balance-popup .note{opacity:.75;margin-top:10px;white-space:normal;overflow-wrap:anywhere}',
+      '.dsh-balance-popup .warn{color:var(--dsw-alias-state-warn-primary, #c98a1a);margin-top:10px;',
+      'white-space:normal;overflow-wrap:anywhere}',
+      // Seven thin bars, right-aligned to the newest day: the trend is a
+      // glanceable shape, not a chart, so it borrows the dialog's own text
+      // colour and gives today the toolbar's brand accent.
+      '.dsh-balance-popup .days{display:flex;align-items:flex-end;gap:4px;margin-top:8px}',
+      '.dsh-balance-popup .day{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:3px}',
+      '.dsh-balance-popup .bar{width:100%;max-width:24px;border-radius:3px 3px 0 0;',
+      'background:var(--dsw-alias-label-tertiary, rgba(127,127,127,.4))}',
+      '.dsh-balance-popup .day.today .bar{background:var(--dsw-alias-brand-primary, #4176e6)}',
+      '.dsh-balance-popup .dlabel{font-size:10px;line-height:12px;opacity:.65;font-variant-numeric:tabular-nums}',
     ].join('')
 
     /** The shipped statistics dialog's placement constants: viewport margin, trigger gap. */
@@ -342,6 +370,37 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * One read of the account-wide day figure: today's spend, the last 7
+     * Beijing days, and how many conversations contributed. The Host folds it
+     * from every session's own `balanceCost` day ledger, so no log ever leaves
+     * the machine and the number cannot disagree with the per-conversation one.
+     */
+    async function fetchToday() {
+      try {
+        const res = await fetch('/dsh-balance-panel/today', { headers: { accept: 'application/json' } })
+        if (res.status === 401 || res.status === 403) return { status: 'unauthenticated' }
+        if (!res.ok) return { status: 'unavailable' }
+        const type = res.headers.get('content-type') || ''
+        if (!type.includes('json')) return { status: 'error' }
+        let body
+        try {
+          body = await res.json()
+        } catch {
+          return { status: 'error' }
+        }
+        if (body && body.ok === true && Array.isArray(body.days)) return { status: 'ok', body }
+        const code = body?.code
+        return {
+          status: code === 'unsupported' || code === 'projection-pending' || code === 'projection-failed'
+            ? code
+            : 'unavailable',
+        }
+      } catch {
+        return { status: 'error' }
+      }
+    }
+
+    /**
      * One read of EVERY account's balance plus the source table: the strip
      * resolves its account locally from this prefetched picture, so a model
      * switch changes the displayed balance with no loading state at all.
@@ -403,11 +462,47 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The mini trend: one bar per Beijing day, oldest first, heights scaled to
+     * the week's own peak (not a fixed scale) so a light day stays readable next
+     * to a heavy one. Today is accented; each bar carries its exact figure in
+     * the native tooltip, so the shape never has to be the only answer.
+     */
+    function DayTrend({ days, label }) {
+      const rows = Array.isArray(days) ? days : []
+      if (rows.length === 0) return null
+      const values = rows.map(day => Math.max(0, Number(day?.costCNY) || 0))
+      const peak = Math.max(0, ...values)
+      return h('div', { className: 'days', role: 'img', 'aria-label': label },
+        rows.map((day, index) => {
+          const date = String(day?.date ?? '')
+          // A zero day still draws a hairline, so the week reads as one row of
+          // days rather than a bar chart with holes in it.
+          const height = peak > 0 ? Math.max(2, Math.round((values[index] / peak) * 26)) : 2
+          return h('div', {
+            key: date || index,
+            className: index === rows.length - 1 ? 'day today' : 'day',
+            title: date.length === 10 ? `${date} · ${formatCost(values[index])}` : formatCost(values[index]),
+          },
+            h('div', { className: 'bar', style: { height: `${height}px` } }),
+            h('span', { className: 'dlabel' },
+              date.length === 10 ? `${date.slice(5, 7)}/${date.slice(8, 10)}` : date),
+          )
+        }),
+      )
+    }
+
+    /**
      * The always-visible strip below the composer plus its click-open dialog:
      * this conversation's spend, the account balance, and the billing period.
      */
     function BalanceStrip(props) {
       const [balance, setBalance] = React.useState({ status: 'loading', body: null })
+      /**
+       * The account-wide day figure. It is fetched only while the dialog is
+       * open: the strip deliberately shows this conversation alone, so folding
+       * every conversation's day ledger is a click-time cost, not a poll.
+       */
+      const [today, setToday] = React.useState({ status: 'idle', body: null })
       const [open, setOpen] = React.useState(false)
       const buttonRef = React.useRef(null)
       const popupRef = React.useRef(null)
@@ -449,6 +544,28 @@ window.__ModuleLoader__.load({
         return () => { alive = false; clearInterval(timer) }
       }, [load])
 
+      /** Only the newest day read may publish; older in-flight reads are dropped. */
+      const todayGen = React.useRef(0)
+      const loadToday = React.useCallback(async () => {
+        const generation = ++todayGen.current
+        const next = await fetchToday()
+        if (generation !== todayGen.current) return
+        setToday(prev => (next.status === 'ok'
+          ? next
+          : prev.body !== null
+            ? prev // A later failure keeps the last folded week on screen.
+            : next))
+      }, [])
+
+      /** Read the day figure when the dialog opens, then keep it current while it stays open. */
+      React.useEffect(() => {
+        if (!open) return undefined
+        let alive = true
+        void loadToday()
+        const timer = setInterval(() => { if (alive) void loadToday() }, REFRESH_MS)
+        return () => { alive = false; clearInterval(timer) }
+      }, [open, loadToday])
+
       /**
        * The spend projection moves only when a request settles, so a change
        * means this conversation just spent. Re-read the balance once the burst
@@ -463,6 +580,13 @@ window.__ModuleLoader__.load({
         const timer = setTimeout(() => { void load(true) }, SETTLE_MS)
         return () => clearTimeout(timer)
       }, [settledCost, load])
+
+      /** The day figure settles with the same quiet period while the dialog is open. */
+      React.useEffect(() => {
+        if (!open) return undefined
+        const timer = setTimeout(() => { void loadToday() }, SETTLE_MS)
+        return () => clearTimeout(timer)
+      }, [open, settledCost, loadToday])
 
       /** Open the dialog; the seat measures itself once the panel is mounted. */
       const openDialog = React.useCallback(() => {
@@ -551,6 +675,28 @@ window.__ModuleLoader__.load({
             ? t('popup.costPending')
             : `${t('popup.costFailed')} ${String(projection)}`
 
+      /**
+       * The account-wide day figure for the dialog: today's total, the week's
+       * total, and the trend. It only ever supplements the session figure — the
+       * strip above the composer keeps showing this conversation alone.
+       */
+      const todayBody = today.body
+      const todayReady = today.status === 'ok' && todayBody !== null
+      const weekTotal = todayReady
+        ? todayBody.days.reduce((sum, day) => sum + (Number(day?.costCNY) || 0), 0)
+        : 0
+      const todayHint = today.status === 'ok'
+        ? null
+        : today.status === 'idle'
+          ? t('popup.todayLoading')
+          : today.status === 'unsupported'
+            ? t('popup.todayUnsupported')
+            : today.status === 'projection-pending'
+              ? t('popup.costPending')
+              : today.status === 'projection-failed'
+                ? t('popup.costRestart')
+                : t('popup.todayFailed')
+
       /** The dialog body: the spend breakdown, then the balance and period. */
       const popup = open && h('div', {
         ref: popupRef, className: 'dsh-balance-popup', role: 'dialog',
@@ -575,6 +721,19 @@ window.__ModuleLoader__.load({
                   })),
               ))
           : null,
+        // The day block sits between the session's own rows and the account:
+        // it answers "how much today, across everything?" without ever
+        // touching the strip's per-conversation reading.
+        h('div', { className: 'rule', 'aria-hidden': true }),
+        todayReady
+          ? h(React.Fragment, null,
+              h('div', { className: 'rows' },
+                h(Row, { label: t('popup.today'), value: formatCost(todayBody.todayCNY) }),
+                h(Row, { label: t('popup.trend7'), value: formatCost(weekTotal) }),
+              ),
+              h(DayTrend, { days: todayBody.days, label: t('popup.trend7') }),
+            )
+          : h('div', { className: 'note' }, todayHint),
         h('div', { className: 'rule', 'aria-hidden': true }),
         h('div', { className: 'rows' },
           h(Row, {
